@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from './context/themeContext';
 import useLenis from './hooks/useLenis';
@@ -9,19 +9,28 @@ import { useAuthStore } from './store/authStore';
 import DashboardLayout from './components/layout/DashboardLayout';
 import AuthLayout from './components/layout/AuthLayout';
 
-// Pages
-import Home from './pages/Home';
-import Pinboard from './pages/Pinboard';
-import MemoryStack from './pages/MemoryStack';
-import Games from './pages/Games';
-import Recommendations from './pages/Recommendations';
-import Gallery from './pages/Gallery';
-import Settings from './pages/Settings';
-import Login from './pages/Login';
-import PairPartner from './pages/PairPartner';
-import CompleteProfile from './pages/CompleteProfile';
-import NotFound from './pages/NotFound';
-import PhoneUpload from './pages/PhoneUpload';
+// Lazy-loaded Pages (keeps the initial bundle small so /login and / open faster)
+const Home = lazy(() => import('./pages/Home'));
+const Pinboard = lazy(() => import('./pages/Pinboard'));
+const MemoryStack = lazy(() => import('./pages/MemoryStack'));
+const Games = lazy(() => import('./pages/Games'));
+const Recommendations = lazy(() => import('./pages/Recommendations'));
+const Gallery = lazy(() => import('./pages/Gallery'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Login = lazy(() => import('./pages/Login'));
+const PairPartner = lazy(() => import('./pages/PairPartner'));
+const CompleteProfile = lazy(() => import('./pages/CompleteProfile'));
+const NotFound = lazy(() => import('./pages/NotFound'));
+const PhoneUpload = lazy(() => import('./pages/PhoneUpload'));
+
+const PageFallback: React.FC = () => (
+  <div className="min-h-screen bg-background flex items-center justify-center">
+    <svg className="animate-spin h-7 w-7 text-primary" fill="none" viewBox="0 0 24 24" aria-label="Loading">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+    </svg>
+  </div>
+);
 
 /**
  * App Entry Router Configuration
@@ -46,31 +55,33 @@ const App: React.FC = () => {
   return (
     <ThemeProvider>
       <BrowserRouter>
-        <Routes>
-          {/* Authenticated/Dashboard Routes */}
-          <Route path="/" element={<DashboardLayout />}>
-            <Route index element={<Home />} />
-            <Route path="pinboard" element={<Pinboard />} />
-            <Route path="memory-stack" element={<MemoryStack />} />
-            <Route path="games" element={<Games />} />
-            <Route path="recommendations" element={<Recommendations />} />
-            <Route path="gallery" element={<Gallery />} />
-            <Route path="settings" element={<Settings />} />
-          </Route>
+        <Suspense fallback={<PageFallback />}>
+          <Routes>
+            {/* Authenticated/Dashboard Routes */}
+            <Route path="/" element={<DashboardLayout />}>
+              <Route index element={<Home />} />
+              <Route path="pinboard" element={<Pinboard />} />
+              <Route path="memory-stack" element={<MemoryStack />} />
+              <Route path="games" element={<Games />} />
+              <Route path="recommendations" element={<Recommendations />} />
+              <Route path="gallery" element={<Gallery />} />
+              <Route path="settings" element={<Settings />} />
+            </Route>
 
-          {/* Unauthenticated/Login Routes */}
-          <Route path="/" element={<AuthLayout />}>
-            <Route path="login" element={<Login />} />
-            <Route path="complete-profile" element={<CompleteProfile />} />
-            <Route path="pair-partner" element={<PairPartner />} />
-          </Route>
+            {/* Unauthenticated/Login Routes */}
+            <Route path="/" element={<AuthLayout />}>
+              <Route path="login" element={<Login />} />
+              <Route path="complete-profile" element={<CompleteProfile />} />
+              <Route path="pair-partner" element={<PairPartner />} />
+            </Route>
 
-          {/* Phone upload page (opened from the Gallery QR code, no dashboard chrome) */}
-          <Route path="upload/:token" element={<PhoneUpload />} />
+            {/* Phone upload page (opened from the Gallery QR code, no dashboard chrome) */}
+            <Route path="upload/:token" element={<PhoneUpload />} />
 
-          {/* Wildcard 404 fallback */}
-          <Route path="*" element={<NotFound />} />
-        </Routes>
+            {/* Wildcard 404 fallback */}
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </ThemeProvider>
   );

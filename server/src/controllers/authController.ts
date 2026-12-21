@@ -63,11 +63,38 @@ const generateInviteCode = async (): Promise<string> => {
   return code;
 };
 
+/** Fetches the couple and public partner fields for a user, or nulls if unpaired. */
+const resolveCoupleAndPartner = async (uid: string, coupleId: string | null | undefined) => {
+  if (!coupleId) return { partner: null, couple: null };
+
+  const coupleDoc = await adminDb.collection('couples').doc(coupleId).get();
+  if (!coupleDoc.exists) return { partner: null, couple: null };
+
+  const couple = coupleDoc.data()!;
+  const partnerId = couple.partner1Id === uid ? couple.partner2Id : couple.partner1Id;
+  const partnerDoc = await adminDb.collection('users').doc(partnerId).get();
+  if (!partnerDoc.exists) return { partner: null, couple };
+
+  // Only what the app shows about a partner; never their email, birthday or gender
+  const p = partnerDoc.data()!;
+  return {
+    couple,
+    partner: {
+      uid: partnerDoc.id,
+      displayName: p.displayName,
+      photoURL: p.photoURL,
+      username: p.username,
+      coupleId: p.coupleId,
+    },
+  };
+};
+
 /**
  * googleLoginCallback Route handler
  * - Handles authentication handshake.
  * - Upserts user profile in Firestore.
  * - New users start with profileComplete: false; their invite code is generated in completeProfile.
+ * - Also returns partner and couple so the client finishes login in one round-trip.
  */
 export const googleLogin = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -100,9 +127,13 @@ export const googleLogin = async (req: AuthenticatedRequest, res: Response, next
       userData = userDoc.data();
     }
 
+    const { partner, couple } = await resolveCoupleAndPartner(uid, userData?.coupleId);
+
     res.status(200).json({
       success: true,
       user: userData,
+      partner,
+      couple,
     });
   } catch (error) {
     next(error);
@@ -241,34 +272,13 @@ export const getMe = async (req: AuthenticatedRequest, res: Response, next: Next
     }
 
     const userData = userDoc.data();
-    let partnerData: any = null;
-    let coupleData: any = null;
-
-    if (userData?.coupleId) {
-      const coupleDoc = await adminDb.collection('couples').doc(userData.coupleId).get();
-      if (coupleDoc.exists) {
-        coupleData = coupleDoc.data();
-        const partnerId = coupleData.partner1Id === uid ? coupleData.partner2Id : coupleData.partner1Id;
-        const partnerDoc = await adminDb.collection('users').doc(partnerId).get();
-        if (partnerDoc.exists) {
-          // Only what the app shows about a partner; never their email, birthday or gender
-          const p = partnerDoc.data()!;
-          partnerData = {
-            uid: partnerDoc.id,
-            displayName: p.displayName,
-            photoURL: p.photoURL,
-            username: p.username,
-            coupleId: p.coupleId,
-          };
-        }
-      }
-    }
+    const { partner, couple } = await resolveCoupleAndPartner(uid, userData?.coupleId);
 
     res.status(200).json({
       success: true,
       user: userData,
-      partner: partnerData,
-      couple: coupleData,
+      partner,
+      couple,
     });
   } catch (error) {
     next(error);

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseMocked } from '../services/firebase.js';
 import { useAuthStore, needsProfile } from '../store/authStore.js';
+import { API_URL } from '../config.js';
 import { motion } from 'framer-motion';
 import { Heart, Sparkles, Shield, Compass, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 
@@ -29,6 +30,12 @@ const Login: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+
+  // Wake the API server in the background while the user is on the login screen (Render free tier sleeps when idle)
+  useEffect(() => {
+    if (isFirebaseMocked || !API_URL) return;
+    fetch(`${API_URL}/health`, { mode: 'cors' }).catch(() => {});
+  }, []);
 
   // Auto-redirect once authenticated
   useEffect(() => {

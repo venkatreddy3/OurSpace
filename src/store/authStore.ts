@@ -47,6 +47,41 @@ interface AuthState {
   pairWithPartner: (code: string) => Promise<boolean>;
 }
 
+const PARTNER_CACHE_KEY = 'ourspace-partner-cache';
+let lastMeSyncKey: string | null = null;
+
+const readCachedPartner = (uid: string, coupleId: string | null | undefined): User | null => {
+  if (!coupleId) return null;
+  try {
+    const raw = localStorage.getItem(PARTNER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: string; coupleId?: string; partner?: User | null };
+    return parsed.uid === uid && parsed.coupleId === coupleId ? parsed.partner ?? null : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedPartner = (uid: string, coupleId: string | null | undefined, partner: User | null) => {
+  try {
+    if (!coupleId || !partner) {
+      localStorage.removeItem(PARTNER_CACHE_KEY);
+      return;
+    }
+    localStorage.setItem(PARTNER_CACHE_KEY, JSON.stringify({ uid, coupleId, partner }));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+};
+
+const clearCachedPartner = () => {
+  try {
+    localStorage.removeItem(PARTNER_CACHE_KEY);
+  } catch {
+    // Ignore
+  }
+};
+
 /**
  * Zustand Auth Store
  * Manages Firebase Client Authentication, Google token verification callbacks,
@@ -65,29 +100,44 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       set({ isLoading: true, error: null });
       const token = await firebaseUser.getIdToken();
-      
+
       const res = await api.post('/auth/google-callback', {}, {
         headers: {
           Authorization: `Bearer ${token}`
         }
       });
-      
+
       if (res.data.success) {
-        const meRes = await api.get('/auth/me', {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
-        });
-        
-        if (meRes.data.success) {
-          set({
-            user: meRes.data.user,
-            partner: meRes.data.partner,
-            couple: meRes.data.couple,
-            isAuthenticated: true,
-            isLoading: false,
+        let userData = res.data.user as User;
+        let partnerData = (res.data.partner ?? null) as User | null;
+        let coupleData = (res.data.couple ?? null) as Couple | null;
+
+        // Backwards compatibility if talking to an older backend before it returns partner/couple directly
+        if (res.data.partner === undefined && userData?.coupleId) {
+          const meRes = await api.get('/auth/me', {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
           });
+          if (meRes.data.success) {
+            userData = meRes.data.user;
+            partnerData = meRes.data.partner;
+            coupleData = meRes.data.couple;
+          }
         }
+
+        lastMeSyncKey = userData?.coupleId ? `${userData.uid}:${userData.coupleId}` : null;
+        writeCachedPartner(userData.uid, userData.coupleId, partnerData);
+
+        set({
+          user: userData,
+          partner: partnerData,
+          couple: coupleData,
+          isAuthenticated: true,
+          isLoading: false,
+        });
+      } else {
+        set({ isLoading: false });
       }
     } catch (err: any) {
       console.error('Handshake verification failed:', err);
@@ -184,6 +234,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     let unsubscribeFirestore: (() => void) | null = null;
     let unsubscribeCouple: (() => void) | null = null;
     let watchedCoupleId: string | null = null;
+    let activeUid: string | null = null;
 
     const stopWatchingCouple = () => {
       unsubscribeCouple?.();
@@ -191,22 +242,30 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       watchedCoupleId = null;
     };
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (unsubscribeFirestore) {
         unsubscribeFirestore();
         unsubscribeFirestore = null;
       }
       stopWatchingCouple();
+      activeUid = firebaseUser?.uid ?? null;
 
       if (firebaseUser) {
-        unsubscribeFirestore = onSnapshot(doc(db, 'users', firebaseUser.uid), async (userDoc) => {
-          if (userDoc.exists()) {
+        unsubscribeFirestore = onSnapshot(
+          doc(db, 'users', firebaseUser.uid),
+          (userDoc) => {
+            if (!userDoc.exists()) {
+              set({ user: null, partner: null, couple: null, isAuthenticated: false, isLoading: false });
+              return;
+            }
+
             const userData = userDoc.data() as User;
+            const coupleId = userData.coupleId ?? null;
 
             // Keep the couple (and its "together since" date) live, so a change by either partner shows for both
-            if ((userData.coupleId ?? null) !== watchedCoupleId) {
+            if (coupleId !== watchedCoupleId) {
               stopWatchingCouple();
-              watchedCoupleId = userData.coupleId ?? null;
+              watchedCoupleId = coupleId;
               if (watchedCoupleId) {
                 unsubscribeCouple = onSnapshot(
                   doc(db, 'couples', watchedCoupleId),
@@ -218,39 +277,56 @@ export const useAuthStore = create<AuthState>((set, get) => ({
               }
             }
 
-            if (userData.coupleId) {
-              try {
-                const token = await firebaseUser.getIdToken();
-                const res = await api.get('/auth/me', {
-                  headers: {
-                    Authorization: `Bearer ${token}`
-                  }
-                });
-                if (res.data.success) {
-                  set({
-                    user: res.data.user,
-                    partner: res.data.partner,
-                    couple: res.data.couple,
-                    isAuthenticated: true,
-                    isLoading: false,
-                  });
-                  return;
-                }
-              } catch (err) {
-                console.error('Failed to sync updated session details:', err);
-              }
-            }
-
-            set({
+            // Unblock the UI immediately with Firestore data + cached partner instead of waiting on a cold API server
+            const cachedPartner = readCachedPartner(firebaseUser.uid, coupleId);
+            set((state) => ({
               user: userData,
-              partner: null,
-              couple: null,
+              partner: coupleId
+                ? state.user?.uid === firebaseUser.uid && state.partner?.coupleId === coupleId
+                  ? state.partner
+                  : cachedPartner
+                : null,
+              couple: coupleId ? state.couple : null,
               isAuthenticated: true,
               isLoading: false,
-            });
+            }));
+
+            // Sync public partner details from the API in the background if not already synced for this couple
+            const syncKey = coupleId ? `${firebaseUser.uid}:${coupleId}` : null;
+            if (coupleId && syncKey && lastMeSyncKey !== syncKey) {
+              lastMeSyncKey = syncKey;
+              void firebaseUser
+                .getIdToken()
+                .then((token) =>
+                  api.get('/auth/me', {
+                    headers: { Authorization: `Bearer ${token}` },
+                  })
+                )
+                .then((res) => {
+                  if (activeUid !== firebaseUser.uid || !res.data?.success) return;
+                  const partnerData = (res.data.partner ?? null) as User | null;
+                  writeCachedPartner(firebaseUser.uid, coupleId, partnerData);
+                  set((state) => ({
+                    user: res.data.user ?? state.user,
+                    partner: partnerData,
+                    couple: res.data.couple ?? state.couple,
+                  }));
+                })
+                .catch((err) => {
+                  // Allow retry on next snapshot if background sync failed
+                  if (lastMeSyncKey === syncKey) lastMeSyncKey = null;
+                  console.error('Failed to sync updated session details:', err);
+                });
+            }
+          },
+          (err) => {
+            console.error('User listener failed:', err);
+            set({ isLoading: false });
           }
-        });
+        );
       } else {
+        lastMeSyncKey = null;
+        clearCachedPartner();
         set({ user: null, partner: null, couple: null, isAuthenticated: false, isLoading: false });
       }
     });
@@ -271,9 +347,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return;
     }
 
+    lastMeSyncKey = null;
+    clearCachedPartner();
     try {
       await signOut(auth);
-      await api.post('/auth/logout');
+      void api.post('/auth/logout').catch(() => {});
       set({ user: null, partner: null, couple: null, isAuthenticated: false });
     } catch (err) {
       console.error('Failed to log out:', err);
@@ -347,6 +425,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           }
         });
         if (meRes.data.success) {
+          lastMeSyncKey = meRes.data.user?.coupleId ? `${meRes.data.user.uid}:${meRes.data.user.coupleId}` : null;
+          writeCachedPartner(meRes.data.user.uid, meRes.data.user.coupleId, meRes.data.partner ?? null);
           set({
             user: meRes.data.user,
             partner: meRes.data.partner,

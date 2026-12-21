@@ -31,6 +31,17 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('firebase')) return 'firebase';
+          if (id.includes('react-dom') || id.includes('react-router')) return 'react-vendor';
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: true, // lets a phone on the same Wi-Fi open the dev site (QR upload)
