@@ -33,10 +33,11 @@ const MAX_SESSIONS_PER_USER = 3; // opening a 4th evicts the oldest
 const MAX_PHOTOS_PER_REQUEST = 20;
 const MAX_UPLOADS_PER_SESSION = 40;
 const MAX_PENDING = 100;
-const MAX_DATA_URL_CHARS = 5 * 1024 * 1024; // the phone shrinks photos first, so this is generous
-const MAX_SESSION_CHARS = 60 * 1024 * 1024; // buffered per session
-const MAX_TOTAL_CHARS = 200 * 1024 * 1024; // buffered across all sessions
-const JSON_LIMIT = '30mb';
+const MAX_DATA_URL_CHARS = 4 * 1024 * 1024; // the phone shrinks photos first, so 4 MB base64 is plenty
+const MAX_SESSION_CHARS = 15 * 1024 * 1024; // buffered per session (~30 MB UTF-16)
+const MAX_TOTAL_CHARS = 40 * 1024 * 1024; // buffered across all sessions (~80 MB UTF-16, safe for 512 MB instances)
+const JSON_LIMIT = '20mb';
+const TOKEN_RE = /^[0-9a-f]{32}$/;
 
 const sessions = new Map<string, Session>();
 let totalChars = 0;
@@ -55,6 +56,7 @@ const sweep = () => {
 setInterval(sweep, 60 * 1000).unref();
 
 const getSession = (token: string): Session | null => {
+  if (!TOKEN_RE.test(token)) return null;
   const s = sessions.get(token);
   if (!s) return null;
   if (s.expiresAt < Date.now()) {

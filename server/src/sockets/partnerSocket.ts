@@ -114,7 +114,10 @@ export const registerPartnerSockets = (io: Server) => {
 
     // Settle mini-game turns or choices
     socket.on('game_turn', (data: { payload?: unknown } | undefined) => {
-      relay((room) => socket.to(room).emit('game_turn_received', data?.payload));
+      relay((room) => {
+        const stamped = stamp(data?.payload, uid);
+        socket.to(room).emit('game_turn_received', stamped ?? data?.payload);
+      });
     });
 
     socket.on('disconnect', () => {

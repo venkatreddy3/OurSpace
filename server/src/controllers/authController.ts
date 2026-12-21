@@ -27,20 +27,9 @@ const ageFromDob = (dob: unknown): number | null => {
 
 const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-// Pairing guesses: after a few wrong codes a user is locked out for a while, so codes can't be brute-forced
+// Pairing guesses: after 5 wrong codes a user is locked out for 15 minutes (persisted on their Firestore user doc).
 const MAX_FAILED_PAIRINGS = 5;
 const PAIRING_LOCK_MS = 15 * 60 * 1000;
-const failedPairings = new Map<string, { count: number; resetAt: number }>();
-const isPairingLocked = (uid: string): boolean => {
-  const entry = failedPairings.get(uid);
-  return !!entry && entry.resetAt > Date.now() && entry.count >= MAX_FAILED_PAIRINGS;
-};
-const recordFailedPairing = (uid: string) => {
-  const now = Date.now();
-  const entry = failedPairings.get(uid);
-  if (!entry || entry.resetAt <= now) failedPairings.set(uid, { count: 1, resetAt: now + PAIRING_LOCK_MS });
-  else entry.count++;
-};
 
 // Helper to generate a unique 6-character uppercase invite code
 const generateInviteCode = async (): Promise<string> => {
@@ -164,10 +153,6 @@ export const pairPartner = async (req: AuthenticatedRequest, res: Response, next
     }
 
     const currentUid = req.user.uid;
-    if (isPairingLocked(currentUid)) {
-      res.status(429).json({ success: false, message: 'Too many wrong codes. Please wait 15 minutes and try again.' });
-      return;
-    }
     const userRef = adminDb.collection('users').doc(currentUid);
     const userDoc = await userRef.get();
 
@@ -177,6 +162,13 @@ export const pairPartner = async (req: AuthenticatedRequest, res: Response, next
     }
 
     const currentUserData = userDoc.data();
+    const now = Date.now();
+    const lockUntil = typeof currentUserData?.pairingLockUntil === 'number' ? currentUserData.pairingLockUntil : 0;
+    if (lockUntil > now) {
+      res.status(429).json({ success: false, message: 'Too many wrong codes. Please wait 15 minutes and try again.' });
+      return;
+    }
+
     if (!currentUserData?.profileComplete) {
       res.status(403).json({ success: false, message: 'Finish setting up your profile before pairing.' });
       return;
@@ -194,7 +186,16 @@ export const pairPartner = async (req: AuthenticatedRequest, res: Response, next
       .get();
 
     if (partnerSnapshot.empty) {
-      recordFailedPairing(currentUid);
+      const prevFails =
+        typeof currentUserData.pairingFailWindowUntil === 'number' && currentUserData.pairingFailWindowUntil > now
+          ? Number(currentUserData.pairingFailures || 0)
+          : 0;
+      const nextFails = prevFails + 1;
+      await userRef.update({
+        pairingFailures: nextFails >= MAX_FAILED_PAIRINGS ? 0 : nextFails,
+        pairingFailWindowUntil: now + PAIRING_LOCK_MS,
+        pairingLockUntil: nextFails >= MAX_FAILED_PAIRINGS ? now + PAIRING_LOCK_MS : 0,
+      });
       res.status(404).json({ success: false, message: 'Invalid invite code. Partner not found.' });
       return;
     }
@@ -237,10 +238,9 @@ export const pairPartner = async (req: AuthenticatedRequest, res: Response, next
         status: 'active',
         createdAt: new Date(),
       });
-      tx.update(userRef, { coupleId });
+      tx.update(userRef, { coupleId, pairingFailures: 0, pairingLockUntil: 0, pairingFailWindowUntil: 0 });
       tx.update(partnerDoc.ref, { coupleId });
     });
-    failedPairings.delete(currentUid);
 
     res.status(200).json({
       success: true,
@@ -294,7 +294,7 @@ const allowLookup = (uid: string): boolean => {
     lookups.set(uid, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  return ++entry.count <= 60;
+  return ++entry.count <= 20;
 };
 
 /**

@@ -19,8 +19,25 @@ service cloud.firestore {
     function okUrl(data, field) {
       return !(field in data) || (
         data[field] is string &&
+        data[field].size() <= 4096 &&
         (data[field].matches('^https?://.*') || data[field].matches('^data:image/.*'))
       );
+    }
+
+    function okAudioUrl(data, field) {
+      return !(field in data) || (
+        data[field] is string &&
+        data[field].size() <= 1048576 &&
+        (data[field].matches('^https?://.*') || data[field].matches('^data:audio/.*'))
+      );
+    }
+
+    function okStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function okRating(data) {
+      return !('rating' in data) || (data.rating is number && data.rating >= 1 && data.rating <= 5);
     }
 
     // Whoever wrote an item stays its author
@@ -38,27 +55,45 @@ service cloud.firestore {
     match /couples/{coupleId} {
       allow read: if inCouple(coupleId);
       allow update: if inCouple(coupleId)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anniversaryDate']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['anniversaryDate'])
+        && request.resource.data.anniversaryDate is string
+        && request.resource.data.anniversaryDate.matches('^\\d{4}-\\d{2}-\\d{2}$');
       allow create, delete: if false;
     }
 
     match /memories/{id} {
       allow read, delete: if inCouple(resource.data.coupleId);
       allow create: if inCouple(request.resource.data.coupleId)
-        && request.resource.data.authorId == request.auth.uid;
+        && request.resource.data.authorId == request.auth.uid
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'description', 5000)
+        && okStr(request.resource.data, 'location', 200)
+        && okAudioUrl(request.resource.data, 'audioUrl')
+        && (!('photoUrls' in request.resource.data) || (request.resource.data.photoUrls is list && request.resource.data.photoUrls.size() <= 8))
+        && (!('likes' in request.resource.data) || (request.resource.data.likes is list && request.resource.data.likes.size() <= 4));
       allow update: if inCouple(resource.data.coupleId)
         && request.resource.data.coupleId == resource.data.coupleId
-        && keepsAuthor();
+        && keepsAuthor()
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'description', 5000)
+        && okStr(request.resource.data, 'location', 200)
+        && okAudioUrl(request.resource.data, 'audioUrl')
+        && (!('photoUrls' in request.resource.data) || (request.resource.data.photoUrls is list && request.resource.data.photoUrls.size() <= 8))
+        && (!('likes' in request.resource.data) || (request.resource.data.likes is list && request.resource.data.likes.size() <= 4));
     }
 
     match /pinboard/{id} {
       allow read, delete: if inCouple(resource.data.coupleId);
       allow create: if inCouple(request.resource.data.coupleId)
         && request.resource.data.authorId == request.auth.uid
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'content', 5000)
         && okUrl(request.resource.data, 'photoUrl');
       allow update: if inCouple(resource.data.coupleId)
         && request.resource.data.coupleId == resource.data.coupleId
         && keepsAuthor()
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'content', 5000)
         && okUrl(request.resource.data, 'photoUrl');
     }
 
@@ -66,6 +101,8 @@ service cloud.firestore {
       allow read, delete: if inCouple(resource.data.coupleId);
       allow create: if inCouple(request.resource.data.coupleId)
         && request.resource.data.authorId == request.auth.uid
+        && okStr(request.resource.data, 'caption', 500)
+        && okStr(request.resource.data, 'album', 100)
         && okUrl(request.resource.data, 'photoUrl');
       allow update: if false;
     }
@@ -74,12 +111,20 @@ service cloud.firestore {
       allow read, delete: if inCouple(resource.data.coupleId);
       allow create: if inCouple(request.resource.data.coupleId)
         && request.resource.data.authorId == request.auth.uid
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'artist', 200)
+        && okStr(request.resource.data, 'message', 500)
+        && okRating(request.resource.data)
         && okUrl(request.resource.data, 'link')
         && okUrl(request.resource.data, 'artwork')
         && okUrl(request.resource.data, 'previewUrl');
       allow update: if inCouple(resource.data.coupleId)
         && request.resource.data.coupleId == resource.data.coupleId
         && keepsAuthor()
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'artist', 200)
+        && okStr(request.resource.data, 'message', 500)
+        && okRating(request.resource.data)
         && okUrl(request.resource.data, 'link')
         && okUrl(request.resource.data, 'artwork')
         && okUrl(request.resource.data, 'previewUrl');
@@ -89,10 +134,20 @@ service cloud.firestore {
       allow read, delete: if inCouple(resource.data.coupleId);
       allow create: if inCouple(request.resource.data.coupleId)
         && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.category in ['watchlist', 'places', 'general']
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'desc', 2000)
+        && okStr(request.resource.data, 'meta', 200)
+        && okRating(request.resource.data)
         && okUrl(request.resource.data, 'cover');
       allow update: if inCouple(resource.data.coupleId)
         && request.resource.data.coupleId == resource.data.coupleId
         && keepsAuthor()
+        && request.resource.data.category in ['watchlist', 'places', 'general']
+        && okStr(request.resource.data, 'title', 200)
+        && okStr(request.resource.data, 'desc', 2000)
+        && okStr(request.resource.data, 'meta', 200)
+        && okRating(request.resource.data)
         && okUrl(request.resource.data, 'cover');
     }
 

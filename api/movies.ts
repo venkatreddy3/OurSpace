@@ -26,6 +26,27 @@ const KINDS: Record<string, string> = {
   short: 'Short',
 };
 
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQ = 60;
+const ipHits = new Map<string, { count: number; resetAt: number }>();
+
+const allowIp = (req: IncomingMessage): boolean => {
+  const fwd = req.headers['x-forwarded-for'];
+  const ip = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  if (ipHits.size > 1000) {
+    ipHits.forEach((v, k) => {
+      if (v.resetAt <= now) ipHits.delete(k);
+    });
+  }
+  const entry = ipHits.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    ipHits.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  return ++entry.count <= RATE_MAX_REQ;
+};
+
 /** Queries IMDb's titles suggestion feed server-side (avoids browser CORS blocks). */
 export async function searchImdbTitles(query: string, signal?: AbortSignal): Promise<MovieHit[]> {
   const q = query.trim().slice(0, 100);
@@ -76,6 +97,11 @@ function sendJson(res: ServerResponse, status: number, body: unknown, cache = fa
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  if (!allowIp(req)) {
+    sendJson(res, 429, { error: 'Too many requests. Slow down and try again.' });
     return;
   }
 
