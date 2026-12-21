@@ -67,7 +67,7 @@ const Recommendations: React.FC = () => {
     setSaveError(null);
   }, [activeTab]);
 
-  // Suggest matches with a photo as you type - shows via TVMaze, places and bookmarks via Wikipedia (both free, no key)
+  // Suggest matches with a photo as you type - movies/shows via /api/movies (IMDb), places via Wikipedia
   useEffect(() => {
     const q = form.title.trim();
     const active = activeTab === 'watchlist' || (showForm && activeTab !== 'playlist');
@@ -83,32 +83,11 @@ const Recommendations: React.FC = () => {
     const t = setTimeout(async () => {
       try {
         if (activeTab === 'watchlist') {
-          // Movies & series with posters (IMDb's titles-only suggestion feed: free, no key).
-          // The general feed puts people first, so a name like "john" would return no titles at all.
-          const res = await fetch(
-            `https://v3.sg.media-imdb.com/suggestion/titles/x/${encodeURIComponent(q.toLowerCase())}.json`,
-            { signal: ctrl.signal }
-          );
+          // Movies & series with posters via our /api/movies proxy (IMDb blocks browser CORS directly).
+          const res = await fetch(`/api/movies?q=${encodeURIComponent(q)}`, { signal: ctrl.signal });
           if (!res.ok) throw new Error(`Movie search answered ${res.status}`);
-          const kinds: Record<string, string> = {
-            movie: 'Movie',
-            tvMovie: 'TV movie',
-            tvSeries: 'Series',
-            tvMiniSeries: 'Mini-series',
-            tvSpecial: 'Special',
-            short: 'Short',
-          };
-          const items = ((await res.json()).d || []) as any[];
-          const hits = items
-            .filter((r) => String(r.id).startsWith('tt') && r.i?.imageUrl && kinds[r.qid])
-            .slice(0, 8)
-            .map((r) => ({
-              id: r.id,
-              title: r.l,
-              meta: `${kinds[r.qid]}${r.y ? ` • ${r.y}` : ''}`,
-              desc: r.s || '',
-              cover: String(r.i.imageUrl).replace(/\._V1_.*\.jpg$/, '._V1_UX400_.jpg'),
-            }));
+          const data = (await res.json()) as { hits?: MovieHit[] };
+          const hits = Array.isArray(data.hits) ? data.hits : [];
           setMovieHits(hits);
           setSearchStatus(hits.length === 0 ? 'empty' : 'idle');
         } else {
